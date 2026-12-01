@@ -22,6 +22,7 @@
       <button data-tab="ollama">Ollama</button>
     </nav>
     <span class="spacer"></span>
+    <button id="feedbackBtn" title="Report a problem or suggest something">Feedback</button>
     <select id="themeSelect" title="Theme"></select>
   </header>
 
@@ -138,6 +139,27 @@
       <h2 id="botDialogTitle"></h2>
       <div id="botDialogBody" class="step"></div>
       <div class="row"><span class="spacer"></span><button id="botDialogCancel">Cancel</button><button id="botDialogOk" class="primary">OK</button></div>
+    </div>
+  </div>
+
+  <div id="feedback" hidden>
+    <div class="card">
+      <h2>Send feedback</h2>
+      <div class="row"><select id="fbKind"></select><input id="fbTitle" maxlength="150" placeholder="Short summary" autocomplete="off"></div>
+      <textarea id="fbText" placeholder="What happened, what did you expect, or what would you like to see?"></textarea>
+      <fieldset><legend>Include with the report</legend><div id="fbBoxes"></div></fieldset>
+      <p class="hint">This is exactly what will be posted:</p>
+      <pre id="fbPreview"></pre>
+      <p class="hint">Reports are public GitHub issues. Chat messages are never attached, and logins, Steam IDs, tokens, emails, IP addresses and your user name are removed from the attached details. Check the preview before sending.</p>
+      <p id="fbMsg" class="msg"></p>
+      <div class="row">
+        <button id="fbCancel">Close</button>
+        <span class="spacer"></span>
+        <button id="fbSignIn" hidden>Sign in to GitHub</button>
+        <button id="fbView" hidden>View report</button>
+        <button id="fbBrowser" title="Opens the issue form in your browser, already filled in">Open on GitHub</button>
+        <button id="fbSend" class="primary" hidden>Send</button>
+      </div>
     </div>
   </div>
 

@@ -9,7 +9,7 @@ Run a characterful Steam chatbot with a local [Ollama](https://ollama.com) model
 - **Images and thinking models:** direct vision when supported, or an optional second model that describes images first.
 - **Steam actions:** reactions, `/me`, mentions, spoilers, store cards, emoticons, and DM typing indicators.
 - **Memory and friendships:** useful facts and gradual relationship changes based on full conversational context.
-- **Desktop app:** setup wizard, multi-bot manager, test chat, persona writer, live console, themes, tray mode, and updates.
+- **Desktop app:** setup wizard, multi-bot manager, test chat, persona writer, live console, themes, tray mode, feedback reports, and updates.
 - **Resource controls:** one-model-at-a-time loading, context limits, keep-alive controls, timeouts, log rotation, and graceful shutdown.
 - **Terminal mode:** the full framework remains usable without Electron.
 
@@ -286,6 +286,8 @@ Use `/help` in the live console for the authoritative command list. Common comma
 | `/save`, `/exit` | Save or gracefully stop the bot. |
 
 ## Updates and Releases
+
+The **Feedback** button in the desktop app files a GitHub issue on the app maintainer's fork (`HakaiNoNeko`). You choose what to attach (application logs, system specs, models in use, and so on) and see the exact text first. Chat messages are never attached, and logins, Steam IDs, tokens, and addresses are removed from the attached details. Reports are public.
 
 By default, update checks read releases from the original project. Set `Update source = owner/repo` to follow a fork instead.
 
