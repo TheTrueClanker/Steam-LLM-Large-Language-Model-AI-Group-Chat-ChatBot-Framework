@@ -1,8 +1,8 @@
 "use strict";
 
-const { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, Notification } = require("electron");
+const { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, Notification, clipboard } = require("electron");
 const os = require("os");
-const { spawn } = require("child_process");
+const { spawn, execFile } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 
@@ -24,6 +24,7 @@ let tray = null;
 let quitting = false;
 let trayNoticeShown = false;
 const procs = new Map(); // bot id -> running bot.js
+const stderrTail = new Map(); // bot id -> end of the last run's error output
 const chats = new Map(); // bot id -> test-chat process (bot.js --playground)
 
 /* ---------- bot profiles ---------- */
@@ -302,6 +303,7 @@ function startBot(id) {
   };
   bot.stdout.on("data", onData);
   bot.stderr.on("data", onData);
+  bot.stderr.on("data", (buf) => stderrTail.set(id, ((stderrTail.get(id) || "") + buf).slice(-8000))); // crashes, for feedback reports
   bot.on("error", (err) => { send("bot:log", { id, text: `[GUI] Could not start bot: ${err.message}\n` }); procs.delete(id); send("bot:exit", { id, code: -1 }); });
   bot.on("exit", (code) => { if (procs.get(id) === bot) procs.delete(id); send("bot:exit", { id, code }); });
   return { ok: true };
@@ -448,6 +450,125 @@ ipcMain.handle("persona:generate", async (_e, id, { mode, description, model }) 
   }
 });
 ipcMain.handle("persona:merge", (_e, fileText, parsed) => lib("persona").mergePersona(fileText, parsed));
+
+/* ---------- feedback: reports are built here, and what was previewed is exactly what is sent ---------- */
+let feedbackDraft = null; // { title, body } as last shown to the user
+let feedbackSections = null;
+let feedbackLogin = null; // { user, token }, memory only
+let feedbackRun = 0; // bumped when the window is closed, which cancels a pending sign-in
+
+const run = (cmd, args) => new Promise((resolve) => execFile(cmd, args, { timeout: 6000, windowsHide: true }, (err, out) => resolve(err ? "" : String(out).trim())));
+
+async function systemInfo() {
+  let osName = `${os.type()} ${os.release()}`;
+  let gpu = "";
+  if (process.platform === "win32") {
+    osName = `${os.version()} (${os.release()})`;
+    gpu = (await run("powershell", ["-NoProfile", "-Command", "(Get-CimInstance Win32_VideoController).Name"])).split(/\r?\n/).join(" / ");
+  } else if (process.platform === "linux") {
+    try { osName = `${/^PRETTY_NAME="?([^"\n]*)/m.exec(fs.readFileSync("/etc/os-release", "utf8"))[1]}, kernel ${os.release()}`; } catch {}
+    gpu = [...(await run("lspci", [])).matchAll(/(?:VGA compatible controller|3D controller|Display controller): (.+)/g)].map((m) => m[1]).join(" / ");
+  }
+  const gib = (n) => (n / 1024 ** 3).toFixed(1) + " GB";
+  return [["OS", osName], ["CPU", `${os.cpus()[0]?.model.trim() || os.arch()} (${os.cpus().length} threads)`], ["RAM", `${gib(os.totalmem())} (${gib(os.freemem())} free)`], ["GPU", gpu],
+    ["Desktop", process.platform === "linux" ? [process.env.XDG_CURRENT_DESKTOP, process.env.XDG_SESSION_TYPE].filter(Boolean).join(" ") : ""]];
+}
+
+function botLogs(fb, id, dir) {
+  let text = "";
+  try {
+    const logDir = path.join(dir, "logs", "console");
+    for (const name of fs.readdirSync(logDir).filter((n) => n.endsWith(".log")).sort().reverse().slice(0, 5)) {
+      // Console logs can be large on busy bots; the last 2 MB of each day is plenty.
+      const file = path.join(logDir, name);
+      const size = fs.statSync(file).size;
+      const from = Math.max(0, size - 2 * 1024 * 1024);
+      const buf = Buffer.alloc(size - from);
+      const fd = fs.openSync(file, "r");
+      try { fs.readSync(fd, buf, 0, buf.length, from); } finally { fs.closeSync(fd); }
+      text = [fb.filterLog(buf.toString("utf8")), text].filter(Boolean).join("\n");
+      if (text.length > fb.MAX_LOG) break;
+    }
+  } catch {}
+  const err = fb.filterStderr(stderrTail.get(id) || "");
+  return fb.tail([text, err && `-- error output of the last run --\n${err}`].filter(Boolean).join("\n"), fb.MAX_LOG);
+}
+
+const feedbackBotDir = (id) => { const dir = botDir(id); ensureData(dir); return dir; };
+
+ipcMain.handle("feedback:open", async (_e, id) => {
+  const fb = lib("feedback");
+  feedbackDraft = null;
+  const token = ++feedbackRun;
+  const dir = feedbackBotDir(id);
+  const cfg = flatConfig(dir);
+  const ollama = async (p) => { try { return await (await fetch(new URL(p, cfg["Ollama URL"]), { signal: AbortSignal.timeout(3000) })).json(); } catch { return null; } };
+  const [system, version, tags] = await Promise.all([systemInfo(), ollama("/api/version"), ollama("/api/tags")]);
+  const raw = {
+    app: fb.list([["App", `${app.getVersion()} (${process.env.APPIMAGE ? "AppImage" : app.isPackaged ? "installed" : "source"})`], ["Electron", process.versions.electron], ["Bots", `${loadRegistry().bots.length}, ${procs.size} running`]]),
+    logs: botLogs(fb, id, dir),
+    system: fb.list(system),
+    models: fb.list([["Ollama", version?.version || "not reachable"]]) + "\n" + fb.pick(cfg, fb.MODEL_KEYS),
+    settings: fb.pick(cfg, fb.SETTING_KEYS),
+    installed: (tags?.models || []).map((m) => `- ${m.name}${m.details?.parameter_size ? ` (${m.details.parameter_size}, ${m.details.quantization_level})` : ""}`).join("\n"),
+  };
+  // Logins of every bot, not just this one, are scrubbed.
+  const hide = loadRegistry().bots.flatMap((b) => { try { return fb.secretsFrom(flatConfig(botDir(b.id))); } catch { return []; } });
+  const sections = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, fb.redact(v, hide)]));
+  if (!feedbackLogin) {
+    const ghToken = await run("gh", ["auth", "token", "--hostname", "github.com"]);
+    if (ghToken) feedbackLogin = { user: await fb.whoami(ghToken), token: ghToken };
+    if (feedbackLogin && !feedbackLogin.user) feedbackLogin = null;
+  }
+  if (token === feedbackRun) feedbackSections = sections;
+  return { kinds: fb.KINDS, sections: fb.SECTIONS, user: feedbackLogin?.user || "", canSignIn: !!fb.CLIENT_ID };
+});
+
+ipcMain.handle("feedback:preview", (_e, req) => {
+  const fb = lib("feedback");
+  if (!feedbackSections) return "";
+  const chosen = Array.isArray(req?.chosen) ? req.chosen.map(String) : [];
+  feedbackDraft = { title: fb.issueTitle(req?.kind, req?.title), body: fb.buildBody(req?.message, feedbackSections, chosen) };
+  return feedbackDraft.body;
+});
+
+ipcMain.handle("feedback:send", async () => {
+  try {
+    if (!feedbackDraft || !feedbackLogin) throw new Error("Nothing to send yet.");
+    const url = await lib("feedback").createIssue(feedbackLogin.token, feedbackDraft.title, feedbackDraft.body);
+    return { ok: true, url };
+  } catch (err) {
+    if (/no longer valid/.test(err.message)) feedbackLogin = null;
+    return { ok: false, error: err.message, user: feedbackLogin?.user || "" };
+  }
+});
+
+ipcMain.handle("feedback:browser", async () => {
+  if (!feedbackDraft) return { ok: false, error: "Nothing to send yet." };
+  const { url, shortened } = lib("feedback").issueUrl(feedbackDraft.title, feedbackDraft.body);
+  if (shortened) clipboard.writeText(feedbackDraft.body);
+  try { await shell.openExternal(url); return { ok: true, shortened }; } catch { return { ok: false, error: "Couldn't open the browser." }; }
+});
+
+ipcMain.handle("feedback:signin", async () => {
+  const fb = lib("feedback");
+  const mine = feedbackRun;
+  try {
+    const start = await fb.deviceStart();
+    clipboard.writeText(start.user_code);
+    send("feedback:code", start.user_code);
+    await shell.openExternal("https://github.com/login/device");
+    const token = await fb.deviceWait(start, () => mine !== feedbackRun);
+    if (!token) return { ok: false, error: "Cancelled." };
+    feedbackLogin = { user: await fb.whoami(token), token };
+    return { ok: true, user: feedbackLogin.user || "you" };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+ipcMain.handle("feedback:close", () => { feedbackRun++; feedbackDraft = null; feedbackSections = null; });
+ipcMain.handle("feedback:view", (_e, url) => { if (String(url).startsWith(`https://github.com/${lib("feedback").FEEDBACK_REPO}/issues/`)) shell.openExternal(url); });
 
 function showWindow() {
   if (!win || win.isDestroyed()) return createWindow();

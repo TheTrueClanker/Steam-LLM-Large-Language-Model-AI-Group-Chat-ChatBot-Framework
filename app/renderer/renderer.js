@@ -514,6 +514,101 @@ $("wizNext").onclick = async () => {
   renderStep();
 };
 
+/* ---------- feedback ---------- */
+let fb = { user: "", canSignIn: false, ready: false, busy: false, sent: "" };
+let fbTimer = null;
+
+const fbRequest = () => ({
+  kind: $("fbKind").value, title: $("fbTitle").value, message: $("fbText").value,
+  chosen: [...document.querySelectorAll("#fbBoxes input:checked")].map((n) => n.value),
+});
+
+function fbButtons() {
+  const ok = fb.ready && !fb.busy && !fb.sent && !!$("fbTitle").value.trim() && !!$("fbText").value.trim();
+  $("fbSend").hidden = !fb.user || !!fb.sent;
+  $("fbSend").disabled = !ok;
+  $("fbSend").textContent = `Send as @${fb.user}`;
+  $("fbBrowser").hidden = !!fb.sent;
+  $("fbBrowser").disabled = !ok;
+  $("fbSignIn").hidden = !fb.canSignIn || !!fb.user || !!fb.sent;
+  $("fbSignIn").disabled = !fb.ready || fb.busy;
+  $("fbView").hidden = !fb.sent;
+}
+
+// Main builds the text, so what is shown is what is sent.
+async function fbPreview() {
+  clearTimeout(fbTimer);
+  if (!fb.ready) return;
+  $("fbPreview").textContent = await api.feedbackPreview(fbRequest());
+}
+function fbChanged() {
+  fbButtons();
+  clearTimeout(fbTimer);
+  fbTimer = setTimeout(fbPreview, 150);
+}
+$("fbTitle").oninput = $("fbText").oninput = $("fbKind").onchange = fbChanged;
+
+function fbLock(on) {
+  fb.busy = on;
+  document.querySelectorAll("#fbKind, #fbTitle, #fbText, #fbBoxes input").forEach((n) => { n.disabled = on; });
+  fbButtons();
+}
+
+$("feedbackBtn").onclick = async () => {
+  if (fb.sent) { $("fbTitle").value = ""; $("fbText").value = ""; }
+  fb = { user: "", canSignIn: false, ready: false, busy: false, sent: "" };
+  messageIn($("fbMsg"), "", true);
+  $("fbBoxes").replaceChildren();
+  $("fbPreview").textContent = "Collecting details...";
+  $("feedback").hidden = false;
+  fbLock(false);
+  $("fbTitle").focus();
+  const mine = fb;
+  let info;
+  try { info = await api.feedbackOpen(botId); } catch { messageIn($("fbMsg"), "Could not collect the details.", false); return; }
+  if (mine !== fb || $("feedback").hidden) return;
+  const kind = $("fbKind").value;
+  $("fbKind").replaceChildren(...info.kinds.map((k) => el("option", { value: k, textContent: k, selected: k === kind })));
+  $("fbBoxes").replaceChildren(...info.sections.map((s) => el("label", {}, el("input", { type: "checkbox", value: s.key, checked: s.on, onchange: fbChanged }), " " + s.label)));
+  Object.assign(fb, { user: info.user, canSignIn: info.canSignIn, ready: true });
+  fbChanged();
+};
+
+$("fbCancel").onclick = () => { $("feedback").hidden = true; fb.ready = false; api.feedbackClose(); };
+
+$("fbSend").onclick = async () => {
+  const mine = fb;
+  fbLock(true);
+  messageIn($("fbMsg"), "Sending...", true);
+  await fbPreview();
+  const res = await api.feedbackSend();
+  if (mine !== fb) return;
+  if (res.ok) { fb.sent = res.url; messageIn($("fbMsg"), "Thanks! Your report was sent.", true); }
+  else { fb.user = res.user; messageIn($("fbMsg"), `${res.error} You can still use Open on GitHub.`, false); }
+  fbLock(false);
+};
+
+$("fbBrowser").onclick = async () => {
+  await fbPreview();
+  const res = await api.feedbackBrowser();
+  messageIn($("fbMsg"), res.ok
+    ? "Opened in your browser; press Create there to post it." + (res.shortened ? " The report is too long for a link, so the full text is on your clipboard." : "")
+    : res.error, res.ok);
+};
+
+api.onFeedbackCode((code) => messageIn($("fbMsg"), `Enter code ${code} on the GitHub page (it's on your clipboard).`, true));
+$("fbSignIn").onclick = async () => {
+  const mine = fb;
+  fbLock(true);
+  messageIn($("fbMsg"), "Contacting GitHub...", true);
+  const res = await api.feedbackSignIn();
+  if (mine !== fb) return;
+  if (res.ok) fb.user = res.user;
+  messageIn($("fbMsg"), res.ok ? `Signed in as @${res.user}.` : res.error, res.ok);
+  fbLock(false);
+};
+$("fbView").onclick = () => api.feedbackView(fb.sent);
+
 /* ---------- background behaviour + updates ---------- */
 $("optAutostart").onchange = () => api.setAutostart(botId, $("optAutostart").checked).then(refreshBots);
 $("optTray").onchange = () => api.setUi({ closeToTray: $("optTray").checked });
